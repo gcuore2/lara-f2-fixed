@@ -619,16 +619,32 @@ final class laramgr: ObservableObject {
             print(String(format: "[lifecycle] resumeAfterBackground carrier=%d hadRc=%d resume_ms=%.1f", result, self.wasRcReadyBeforeLifecycle ? 1 : 0, resumeMs))
             fflush(stdout)
             guard result == 0 else {
-                // Keep wasRcReadyBeforeLifecycle so the next foreground event /
-                // retry still rebuilds RemoteCall instead of dropping it until
-                // respring/reboot.
-                self.rcLastError = "Background resume failed (\(result)); retrying."
-                self.logmsg("lifecycle foreground: resume failed (\(result)); scheduling retry")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    guard let self, self.sceneIsActive, self.dsready,
-                          !self.backgroundSuspendInFlight, !self.lifecycleTeardownInFlight else { return }
-                    self.sceneResume.grantResume()
-                    self.resumeAfterBackground()
+                // Carrier resume failed; retrying the same resume loops forever when
+                // socket/PTOV re-setup cannot recover. Fall back to a full reinit.
+                let reinitRc = self.wasRcReadyBeforeLifecycle
+                self.wasRcReadyBeforeLifecycle = false
+                self.wasDsReadyBeforeLifecycle = true
+                self.dsready = false
+                self.dsrunning = false
+                self.rcready = false
+                self.rcrunning = false
+                let proc = self.sbProc
+                let yt = self.ytProc
+                self.sbProc = nil
+                self.ytProc = nil
+                self.rcLastError = "Background resume failed (\(result)); reinitializing exploit"
+                self.logmsg("lifecycle foreground: resume failed (\(result)); falling back to full reinit")
+                self.cleanupQueue.async { [weak self] in
+                    ch_remote_wait_drain()
+                    cy_clear_external_proc()
+                    proc?.destroy()
+                    yt?.destroy()
+                    ds_fini()
+                    DispatchQueue.main.async {
+                        guard let self, self.sceneIsActive, !self.lifecycleTeardownInFlight else { return }
+                        self.wasRcReadyBeforeLifecycle = reinitRc
+                        self.maybeReinitAfterLifecycle()
+                    }
                 }
                 return
             }
@@ -751,12 +767,33 @@ final class laramgr: ObservableObject {
                         logmsg("lifecycle foreground: fast resume ok; exploit preserved")
                     }
                 } else {
-                    rcLastError = "Background resume failed (\(rr)); retrying."
-                    logmsg("lifecycle foreground: fast resume failed (\(rr)); scheduling retry")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                        guard let self, self.sceneIsActive, self.dsready,
-                              !self.backgroundSuspendInFlight, !self.lifecycleTeardownInFlight else { return }
-                        self.handleSceneBecameActive()
+                    rcLastError = "Background resume failed (\(rr)); reinitializing exploit"
+                    logmsg("lifecycle foreground: fast resume failed (\(rr)); falling back to full reinit")
+                    // Carrier resume can fail after suspend (e.g. PTOV init fails while
+                    // rebuilding the socket carrier). Retrying the same broken resume loops
+                    // forever; tear down and rerun the exploit instead.
+                    let reinitRc = self.wasRcReadyBeforeLifecycle
+                    self.wasRcReadyBeforeLifecycle = false
+                    self.wasDsReadyBeforeLifecycle = true
+                    self.dsready = false
+                    self.dsrunning = false
+                    self.rcready = false
+                    self.rcrunning = false
+                    let proc = self.sbProc
+                    let yt = self.ytProc
+                    self.sbProc = nil
+                    self.ytProc = nil
+                    self.cleanupQueue.async { [weak self] in
+                        ch_remote_wait_drain()
+                        cy_clear_external_proc()
+                        proc?.destroy()
+                        yt?.destroy()
+                        ds_fini()
+                        DispatchQueue.main.async {
+                            guard let self, self.sceneIsActive, !self.lifecycleTeardownInFlight else { return }
+                            self.wasRcReadyBeforeLifecycle = reinitRc
+                            self.maybeReinitAfterLifecycle()
+                        }
                     }
                 }
             }
