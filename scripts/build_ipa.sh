@@ -18,7 +18,12 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
   archive \
-  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
+  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | tee build/xcodebuild.log
+XC_EXIT=${PIPESTATUS[0]}
+if [ "$XC_EXIT" -ne 0 ]; then
+  echo ""; echo "=== LAST 120 LINES OF RAW LOG ==="; tail -120 build/xcodebuild.log; echo "==="
+  exit "$XC_EXIT"
+fi
 
 APP_PATH="$PWD/build/lara.xcarchive/Products/Applications/lara.app"
 if [ ! -d "$APP_PATH" ]; then
